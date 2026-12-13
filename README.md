@@ -25,7 +25,7 @@ Mac に仮想ディスプレイを 1 枚追加し、その画面を Wi-Fi 経由
 ## インストール
 
 ```bash
-git clone https://github.com/417si/link-display.git
+git clone https://github.com/417shi/link-display.git
 cd link-display
 ./make-app.sh
 ```

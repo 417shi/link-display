@@ -1,3 +1,5 @@
+<p align="center"><img src="Assets/AppIcon.png" width="160" alt="LinkDisplay のアイコン"></p>
+
 # LinkDisplay
 
 iPhone を Mac の拡張ディスプレイにする macOS アプリです。
@@ -124,6 +126,7 @@ LinkDisplay にはパスワードなどの認証がありません。**同じネ
 | 圧縮 | Core Image で JPEG に変換（追いつかないときは古いフレームを捨てて最新だけ送る） |
 | 配信 | Network.framework による HTTP + WebSocket。iPhone からの受信確認で送信数を絞り、遅延がたまらないようにしています |
 | iPhone 側 | `Sources/LinkDisplay/WebPage.swift` の HTML / JavaScript。受け取った画像を canvas に描きます |
+| アイコン | `Assets/` の PNG（Mac 用 1024px、iPhone のホーム画面用 180px / 512px）。`make-app.sh` が .app に入れます |
 
 ### 実寸表示の計算
 

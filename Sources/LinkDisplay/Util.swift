@@ -2,6 +2,7 @@ import Foundation
 import CoreImage
 import CoreGraphics
 import AppKit
+import ImageIO
 import SystemConfiguration
 
 enum NetUtil {
@@ -85,92 +86,160 @@ enum QRCode {
     }
 }
 
-/// LinkDisplay のアイコン（デザイン案 06-a「Corner」・黒背景）。
-/// 画面の角に iPhone が収まる形を、24 単位のグリッドで定義している。
+/// LinkDisplay のアイコン（2 枚の板ガラスが重なるデザイン）。
+/// 本番の絵は Assets/ の PNG（デザインツールで書き出したもの）を使う。.app には make-app.sh が
+/// Contents/Resources に入れる。見つからないとき（ターミナルから .build のまま動かしたときなど）は、
+/// 同じ配置の簡易版をその場で描く。
 enum AppIcon {
     enum Style {
         case mac   // macOS 用：角丸の正方形＋余白と影（Dock / Launchpad / Finder）
-        case ios   // iPhone のホーム画面用：全面塗り（角丸は iOS がかける）
+        case ios   // iPhone のホーム画面用：全面（角丸は iOS が付ける）
     }
 
-    static let background = CGColor(srgbRed: 0x11 / 255.0, green: 0x11 / 255.0, blue: 0x11 / 255.0, alpha: 1)
-    static let foreground = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+    // デザインの配置（1 辺 144 のアイコン上の座標・y 下向き）。Assets の PNG と同じ位置
+    private static let screenRect = CGRect(x: 27.75, y: 42.25, width: 76, height: 57)
+    private static let screenRadius: CGFloat = 12
+    private static let phoneRect = CGRect(x: 86.75, y: 52.25, width: 36.5, height: 60.5)
+    private static let phoneRadius: CGFloat = 11
 
-    /// グリフの線（24x24 グリッド・y 下向き）
-    private static func glyph24() -> CGPath {
-        let p = CGMutablePath()
-        // 画面：右下の角が欠けた角丸の枠
-        p.move(to: CGPoint(x: 13, y: 17))
-        p.addArc(tangent1End: CGPoint(x: 3, y: 17), tangent2End: CGPoint(x: 3, y: 5), radius: 1.6)
-        p.addArc(tangent1End: CGPoint(x: 3, y: 5), tangent2End: CGPoint(x: 19, y: 5), radius: 1.6)
-        p.addArc(tangent1End: CGPoint(x: 19, y: 5), tangent2End: CGPoint(x: 19, y: 17), radius: 1.6)
-        p.addLine(to: CGPoint(x: 19, y: 10))
-        // iPhone：欠けた角に収まる縦長の角丸
-        p.addRoundedRect(in: CGRect(x: 15, y: 12.5, width: 6, height: 8), cornerWidth: 1.2, cornerHeight: 1.2)
-        return p
+    // MARK: - 同梱の PNG
+
+    private static func fileName(_ style: Style, _ size: Int) -> String {
+        switch style {
+        case .mac: return "AppIcon"
+        case .ios: return size <= 180 ? "apple-touch-icon" : "icon-512"
+        }
     }
 
-    /// rect（y 上向きの座標系）いっぱいに 24 グリッドのグリフを描く
-    static func drawGlyph(in ctx: CGContext, rect: CGRect, color: CGColor, lineWidth: CGFloat) {
-        let k = rect.width / 24
-        var t = CGAffineTransform(translationX: rect.minX, y: rect.maxY).scaledBy(x: k, y: -k)
-        guard let path = glyph24().copy(using: &t) else { return }
-        ctx.saveGState()
-        ctx.addPath(path)
-        ctx.setStrokeColor(color)
-        ctx.setLineWidth(lineWidth * k)
-        ctx.setLineCap(.round)
-        ctx.setLineJoin(.round)
-        ctx.strokePath()
-        ctx.restoreGState()
+    /// .app の Resources → リポジトリの Assets（.build/release から見て ../../Assets）→ 今のフォルダの Assets の順に探す
+    private static func bundledURL(_ name: String) -> URL? {
+        if let url = Bundle.main.url(forResource: name, withExtension: "png") { return url }
+        var candidates: [URL] = []
+        if let exe = Bundle.main.executableURL?.resolvingSymlinksInPath() {
+            candidates.append(exe.deletingLastPathComponent()
+                .appendingPathComponent("../../Assets/\(name).png").standardizedFileURL)
+        }
+        candidates.append(URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("Assets/\(name).png"))
+        return candidates.first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
-    static func cgImage(size: Int, style: Style) -> CGImage? {
+    private static func scaled(_ data: Data, to size: Int) -> CGImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: size,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+    }
+
+    static func png(size: Int, style: Style) -> Data? {
+        if let url = bundledURL(fileName(style, size)), let data = try? Data(contentsOf: url) {
+            if let rep = NSBitmapImageRep(data: data), rep.pixelsWide == size { return data }
+            if let cg = scaled(data, to: size) {
+                return NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
+            }
+        }
+        guard let cg = drawFallback(size: size, style: style) else { return nil }
+        return NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
+    }
+
+    static func nsImage(size: Int, style: Style) -> NSImage? {
+        guard let data = png(size: size, style: style), let img = NSImage(data: data) else { return nil }
+        img.size = NSSize(width: size, height: size)
+        return img
+    }
+
+    // MARK: - 簡易版（PNG が見つからないとき）
+
+    private static func drawFallback(size: Int, style: Style) -> CGImage? {
         guard let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         let s = CGFloat(size)
         let tile: CGRect
+        let corner: CGFloat
         switch style {
-        case .ios:
-            tile = CGRect(x: 0, y: 0, width: s, height: s)
-            ctx.setFillColor(background)
-            ctx.fill(tile)
         case .mac:
             // Apple のアイコングリッド：1024 のうち 824 の角丸正方形
-            let inset = s * 100 / 1024
-            tile = CGRect(x: inset, y: inset, width: s - inset * 2, height: s - inset * 2)
-            let radius = tile.width * 0.2237
-            ctx.saveGState()
-            ctx.setShadow(offset: CGSize(width: 0, height: -s * 10 / 1024), blur: s * 24 / 1024,
-                          color: CGColor(gray: 0, alpha: 0.35))
-            ctx.addPath(CGPath(roundedRect: tile, cornerWidth: radius, cornerHeight: radius, transform: nil))
-            ctx.setFillColor(background)
-            ctx.fillPath()
-            ctx.restoreGState()
+            tile = CGRect(x: s * 100 / 1024, y: s * 100 / 1024, width: s * 824 / 1024, height: s * 824 / 1024)
+            corner = tile.width * 32 / 144
+        case .ios:
+            tile = CGRect(x: 0, y: 0, width: s, height: s)
+            corner = 0
         }
-        // グリフはタイルの 61%（デザイン案と同じ比率）
-        let g = tile.width * 0.61
-        let glyphRect = CGRect(x: tile.midX - g / 2, y: tile.midY - g / 2, width: g, height: g)
-        drawGlyph(in: ctx, rect: glyphRect, color: foreground, lineWidth: 1.6)
+        let k = tile.width / 144
+
+        ctx.saveGState()
+        if style == .mac {
+            ctx.setShadow(offset: CGSize(width: 0, height: -s * 10 / 1024), blur: s * 12 / 1024,
+                          color: CGColor(gray: 0, alpha: 0.3))
+        }
+        ctx.addPath(CGPath(roundedRect: tile, cornerWidth: corner, cornerHeight: corner, transform: nil))
+        ctx.setFillColor(CGColor(srgbRed: 0.08, green: 0.08, blue: 0.09, alpha: 1))
+        ctx.fillPath()
+        ctx.restoreGState()
+
+        // ここから 144 の座標（y 下向き）で描く
+        ctx.translateBy(x: tile.minX, y: tile.maxY)
+        ctx.scaleBy(x: k, y: -k)
+        func rounded(_ r: CGRect, _ radius: CGFloat) -> CGPath {
+            CGPath(roundedRect: r, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        }
+        // 奥のガラス（Mac の画面）
+        ctx.addPath(rounded(screenRect, screenRadius))
+        ctx.setFillColor(CGColor(gray: 1, alpha: 0.2))
+        ctx.fillPath()
+        // 手前のガラス（iPhone）と、その影
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: -3 * k), blur: 6 * k, color: CGColor(gray: 0, alpha: 0.45))
+        ctx.addPath(rounded(phoneRect, phoneRadius))
+        ctx.setFillColor(CGColor(gray: 0.1, alpha: 0.9))
+        ctx.fillPath()
+        ctx.restoreGState()
+        ctx.addPath(rounded(phoneRect, phoneRadius))
+        ctx.setFillColor(CGColor(gray: 1, alpha: 0.08))
+        ctx.fillPath()
+        ctx.addPath(rounded(phoneRect.insetBy(dx: 0.5, dy: 0.5), phoneRadius - 0.5))
+        ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.45))
+        ctx.setLineWidth(1)
+        ctx.strokePath()
         return ctx.makeImage()
     }
 
-    static func png(size: Int, style: Style) -> Data? {
-        guard let cg = cgImage(size: size, style: style) else { return nil }
-        return NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
-    }
+    // MARK: - メニューバー
 
-    static func nsImage(size: Int, style: Style) -> NSImage? {
-        guard let cg = cgImage(size: size, style: style) else { return nil }
-        return NSImage(cgImage: cg, size: NSSize(width: size, height: size))
-    }
-
-    /// メニューバー用（テンプレート画像：ライト / ダークで自動的に黒・白になる）
+    /// メニューバー用の線画（テンプレート画像：ライト / ダークで自動的に黒・白になる）。
+    /// アイコンと同じ配置で、iPhone の後ろに隠れる画面の線は消してある。
     static func menuBarImage() -> NSImage {
-        let img = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
+        let img = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            drawGlyph(in: ctx, rect: rect, color: CGColor(gray: 0, alpha: 1), lineWidth: 1.8)
+            // 2 枚を合わせた外形（95.5 x 70.5）を幅 16pt に収める
+            let k: CGFloat = 16 / 95.5
+            let ox: CGFloat = 1
+            let oy: CGFloat = (18 - 70.5 * k) / 2
+            func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
+                CGRect(x: ox + x * k, y: oy + y * k, width: w * k, height: h * k)
+            }
+            func rounded(_ r: CGRect, _ radius: CGFloat) -> CGPath {
+                let rr = max(0.1, min(radius, r.width / 2, r.height / 2))
+                return CGPath(roundedRect: r, cornerWidth: rr, cornerHeight: rr, transform: nil)
+            }
+            let lw: CGFloat = 1.4
+            let screen = rect(0, 0, 76, 57)
+            let phone = rect(59, 10, 36.5, 60.5)
+            ctx.setStrokeColor(CGColor(gray: 0, alpha: 1))
+            ctx.setLineWidth(lw)
+            ctx.addPath(rounded(screen.insetBy(dx: lw / 2, dy: lw / 2), 12 * k - lw / 2))
+            ctx.strokePath()
+            // iPhone の後ろになる部分の線を消す
+            ctx.setBlendMode(.clear)
+            ctx.addPath(rounded(phone.insetBy(dx: -1, dy: -1), 11 * k + 1))
+            ctx.fillPath()
+            ctx.setBlendMode(.normal)
+            ctx.addPath(rounded(phone.insetBy(dx: lw / 2, dy: lw / 2), 11 * k - lw / 2))
+            ctx.strokePath()
             return true
         }
         img.isTemplate = true

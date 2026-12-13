@@ -97,9 +97,9 @@ enum AppIcon {
     }
 
     // デザインの配置（1 辺 144 のアイコン上の座標・y 下向き）。Assets の PNG と同じ位置
-    private static let screenRect = CGRect(x: 27.75, y: 42.25, width: 76, height: 57)
+    private static let screenRect = CGRect(x: 24.75, y: 42.25, width: 76, height: 57)
     private static let screenRadius: CGFloat = 12
-    private static let phoneRect = CGRect(x: 86.75, y: 52.25, width: 36.5, height: 60.5)
+    private static let phoneRect = CGRect(x: 83.75, y: 52.25, width: 36.5, height: 60.5)
     private static let phoneRadius: CGFloat = 11
 
     // MARK: - 同梱の PNG
